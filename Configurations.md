@@ -1,0 +1,1 @@
+We use [yaml R package](https://CRAN.R-project.org/package=yaml) to store configurations.
