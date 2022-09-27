@@ -1,0 +1,91 @@
+---
+title: "Prediction storage"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+Prediction storage is a bit of challenge as the prediction output is approximately 2.4M numeric values (one per input road location).  The challenge is choosing a relative lightweight (small disk footprint), quick (fast input-output) and faithful format (lossless).   Below we compare a selection of 4 choices... out of a sea of choices.
+
++ CSV (spatial points, gzipped)
+  Portable, mostly lossless (binary-text loss of precision), slower IO, biggish files.
+
++ [GeoPackage](https://www.geopackage.org/) (spatial points)
+  Portable, lossless, slow transaction, BIG files
+  
++ [R serialized object](https://rdrr.io/r/base/readRDS.html) (spatial points)
+  **Not** portable except within reasonably related instances of R, lossless, fast, small files.
+  
++ [GeoTIFF](https://www.ogc.org/standards/geotiff)
+  Portable, lossy, fast with small files (but that sort of depends upon resolution)
+
+
+### Load example data
+
+```{r load}
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(readr)
+  library(sf)
+  library(stars)
+  library(microbenchmark)
+  library(kableExtra)
+})
+
+CFG <- uvc::read_configuration("/mnt/ecocast/projectdata/uvc/mvc/versions/v0/v0.000/v0.000.yaml")
+
+x <- readRDS(uvc::version_path(CFG, "xcast", "2022-09-14T000000.rds"))
+x
+```
+
+### Writing to disk
+
+```{r write}
+PATH <- tempdir()
+TEMPLATE <- uvc::raster_template()
+
+FILES <- c(
+  'rds' = file.path(PATH, "test.rds"),
+  'csv' = file.path(PATH, "test.csv.gz"),
+  'gpkg' = file.path(PATH, "test.gpkg"),
+  'tif' = file.path(PATH, "test.tif")
+)
+
+
+save_as_rds <- function(x) {  saveRDS(x, file = FILES[['rds']]) ; NULL  } 
+save_as_csv <- function(x) { write_csv(x, file = FILES[['csv']]) ; NULL}
+save_as_gpkg <- function(x) { write_sf(x, FILES[['gpkg']], delete_dsn = TRUE) ; NULL }
+save_as_geotiff <- function(x) { st_rasterize(x, template = TEMPLATE, file = FILES[['tif']]); NULL }
+
+microbenchmark(save_as_rds(x), save_as_csv(x), save_as_gpkg(x), save_as_geotiff(x), times = 10L, unit = "s")
+```
+
+So, it's faster to rasterize and write a geotiff than to write points... but RDS is a close second.
+
+### File sizes
+
+```{r size}
+fi <- file.info(FILES) |> 
+  as_tibble() |> 
+  dplyr::select(size) |> 
+  mutate(name = names(FILES), .before = 1) |>
+  mutate(size = size/1e6)
+fi
+```
+
+The rasterize version produces the smallest files (but depends upon resolution of raster). Among the spatial points RDS yields the smallest file.
+
+### Reading from disk
+
+```{r read}
+read_as_rds <- function() { readRDS(file = FILES[['rds']]); NULL }
+read_as_csv <- function() { read_csv(file = FILES[['csv']], show_col_types = FALSE); NULL }
+read_as_gpkg <- function() { read_sf(FILES[['gpkg']]); NULL }
+read_as_geotiff <- function() { read_stars(FILES[['tif']]); NULL }
+
+microbenchmark(read_as_rds(), read_as_csv(), read_as_gpkg(), read_as_geotiff(), times = 10L, unit = "s")
+```
+
+Again, the rasterized version is fastest, but for input it's CSV that shines.  Keep in mind that raster is very lossy but CSV is mostly lossless. 
